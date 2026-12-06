@@ -23,6 +23,7 @@ import {
 } from 'resource:///org/gnome/shell/ui/dash.js';
 
 import { DockPosition } from './dock.js';
+import { guardDashItemDestroy } from './compat.js';
 
 class DockItemMenu extends PopupMenu.PopupMenu {
   constructor(sourceActor, side = St.Side.TOP, params = {}) {
@@ -416,6 +417,7 @@ export const DockItemContainer = GObject.registerClass(
       }
       this.set_scale(1, 1);
       this.setChild(dashIcon);
+      guardDashItemDestroy(this);
 
       try {
         this.setLabelText(desktopApp.get_name());

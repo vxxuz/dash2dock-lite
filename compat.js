@@ -107,7 +107,8 @@ export function getAppId(appwell) {
  * @returns {object|null} St.Icon instance or null
  */
 export function getStIcon(appwell) {
-  if (!appwell || !appwell.icon) return null;
+  if (!appwell || appwell._d2daDestroying || !appwell.icon || appwell.icon._d2daDestroying)
+    return null;
   const baseIcon = appwell.icon;
 
   if (St?.Icon && baseIcon instanceof St.Icon) return baseIcon;
@@ -241,6 +242,51 @@ export function getDashBackground(dash) {
 }
 
 /**
+ * Prevent BaseIcon._createIconTexture() from recreating an St.Icon inside
+ * _iconBin while the item or its child hierarchy is being destroyed
+ * (avoids Mutter Clutter assertion failure in clutter_actor_destroy_all_children).
+ *
+ * @param {object} item DashItemContainer / ShowAppsIcon / DockItemContainer
+ */
+export function guardDashItemDestroy(item) {
+  if (!item || item._d2daDestroyGuarded) return;
+  item._d2daDestroyGuarded = true;
+  item._d2daDestroying = false;
+
+  const appwell = item.child ?? null;
+  const baseIcon = appwell?.icon ?? item.icon ?? null;
+  const iconBin = baseIcon?._iconBin ?? null;
+
+  const markDestroying = () => {
+    item._d2daDestroying = true;
+    if (appwell) appwell._d2daDestroying = true;
+    if (baseIcon) baseIcon._d2daDestroying = true;
+  };
+
+  try {
+    if (typeof item.connect === 'function') item.connect('destroy', markDestroying);
+    if (typeof appwell?.connect === 'function') appwell.connect('destroy', markDestroying);
+    if (typeof baseIcon?.connect === 'function') baseIcon.connect('destroy', markDestroying);
+    if (typeof iconBin?.connect === 'function') iconBin.connect('destroy', markDestroying);
+
+    if (
+      baseIcon &&
+      typeof baseIcon._createIconTexture === 'function' &&
+      !baseIcon._d2daCreateIconGuarded
+    ) {
+      baseIcon._d2daCreateIconGuarded = true;
+      const origCreateIconTexture = baseIcon._createIconTexture;
+      baseIcon._createIconTexture = function (size) {
+        if (this._d2daDestroying) return;
+        return origCreateIconTexture.call(this, size);
+      };
+    }
+  } catch (e) {
+    console.error('d2da: compat guardDashItemDestroy', e);
+  }
+}
+
+/**
  * Configure a Shell Dash instance for proxy rendering by d2da.
  * Neutralizes internal icon resizing and makes real app items invisible.
  *
@@ -250,6 +296,7 @@ export function setupDashProxy(dash) {
   if (!dash) return;
   try {
     dash._adjustIconSize = () => {};
+    guardDashItemDestroy(getDashShowAppsIcon(dash));
     const origCreateAppItem = dash._createAppItem;
     if (typeof origCreateAppItem === 'function') {
       dash._createAppItem = function (app) {
@@ -258,6 +305,7 @@ export function setupDashProxy(dash) {
         if (item?.child) {
           item.child.visible = false;
         }
+        guardDashItemDestroy(item);
         return item;
       };
     }

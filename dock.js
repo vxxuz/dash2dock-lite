@@ -192,7 +192,14 @@ export let Dock = GObject.registerClass(
           ...(this._extraIcons?.get_children() ?? []),
           Compat.getDashShowAppsIcon(this.dash),
         ].forEach((c) => {
-          if (c) this._cleanupIcon(c);
+          if (c) {
+            Compat.guardDashItemDestroy(c);
+            c._d2daDestroying = true;
+            if (c.child) c.child._d2daDestroying = true;
+            if (c.child?.icon) c.child.icon._d2daDestroying = true;
+            if (c.icon) c.icon._d2daDestroying = true;
+            this._cleanupIcon(c);
+          }
         });
 
         // Shell's Dash disconnects its AppSystem/AppFavorites/overview
@@ -705,7 +712,9 @@ export let Dock = GObject.registerClass(
     }
 
     _inspectIcon(c) {
-      if (!c.visible) return false;
+      if (!c || c._d2daDestroying || !c.visible) return false;
+
+      Compat.guardDashItemDestroy(c);
 
       // being removed by the Shell Dash (eases scale to 0, then destroys);
       // collapse it now so layout already matches the final state
@@ -719,6 +728,7 @@ export let Dock = GObject.registerClass(
       /* release any reference once destroyed */
       if (!c._destroyConnectId) {
         c._destroyConnectId = c.connect('destroy', () => {
+          c._d2daDestroying = true;
           this._icons = null;
           this._needsLayout = true;
           c._label = null;
@@ -824,7 +834,12 @@ export let Dock = GObject.registerClass(
       return false;
     }
 
-    _cleanupIcon(c) {
+    _cleanupIcon(c, fromIconDestroy = false) {
+      if (!c) return;
+      c._d2daDestroying = true;
+      if (c._grid) c._grid._d2daDestroying = true;
+      if (c._appwell) c._appwell._d2daDestroying = true;
+
       // clock/calendar from services.updateIcon; animator.disable() may
       // already have unparented it, so destroy regardless of parent
       let image = c._image;
@@ -838,8 +853,13 @@ export let Dock = GObject.registerClass(
       }
       // DockItemContainer menu; idempotent, also run on the item's own destroy
       c._destroyMenu?.();
-      // c._label is owned by the Shell DashItemContainer (destroyed with it)
-      if (c._label) {
+      // c._label is owned by the Shell DashItemContainer (destroyed with it
+      // right after this.child.destroy() in dash.js:78). Removing it from
+      // Main.uiGroup (an St.Widget) synchronously inside St.Icon's destroy
+      // callback can trigger re-entrant StWidget style propagation while
+      // BaseIcon._iconBin is mid-dispose, causing clutter_actor_destroy_all_children
+      // to abort. Skip unparenting here when called from St.Icon's destroy signal.
+      if (!fromIconDestroy && c._label) {
         let p = c._label.get_parent();
         if (p) {
           p.remove_child(c._label);
@@ -1025,7 +1045,7 @@ export let Dock = GObject.registerClass(
         let icon = c._icon;
         if (icon && !icon._destroyConnectId) {
           icon._destroyConnectId = icon.connect('destroy', () => {
-            this._cleanupIcon(c);
+            this._cleanupIcon(c, true);
           });
         }
         let { _draggable } = c.child;

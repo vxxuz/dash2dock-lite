@@ -509,6 +509,63 @@ check(mockShowApps.opacity === 255 && mockShowApps.child.reactive === true, 'com
 check(state.hiddenChild === null, 'compat.js: setOverviewDashVisibility restores hidden child');
 check(!('__box' in mockDash), 'compat.js: no __box expando created on mockDash');
 
+// guardDashItemDestroy: prevent BaseIcon._createIconTexture re-entrancy on destroy
+{
+  const makeEmitter = () => {
+    const handlers = {};
+    return {
+      connect(sig, fn) {
+        (handlers[sig] ||= []).push(fn);
+        return handlers[sig].length;
+      },
+      emit(sig) {
+        for (const fn of handlers[sig] || []) fn();
+      },
+    };
+  };
+
+  let createdCount = 0;
+  const iconBin = { ...makeEmitter(), child: { isStIcon: true, id: 'old' } };
+  const baseIcon = {
+    ...makeEmitter(),
+    _iconBin: iconBin,
+    iconSize: 64,
+    icon: null,
+    setIconSize() {},
+    _createIconTexture() {
+      createdCount++;
+      this._iconBin.child = { isStIcon: true, id: 'new' };
+    },
+  };
+  const appwell = { ...makeEmitter(), icon: baseIcon, visible: true };
+  const destroyItem = { ...makeEmitter(), child: appwell };
+  const destroyDash = {
+    _showAppsIcon: null,
+    _adjustIconSize() {},
+    _createAppItem() {
+      return destroyItem;
+    },
+  };
+
+  Compat.setupDashProxy(destroyDash);
+  destroyDash._createAppItem({});
+
+  baseIcon._createIconTexture(64);
+  check(createdCount === 1, 'compat.js: _createIconTexture runs normally before destroy');
+
+  appwell.emit('destroy');
+  iconBin.child = null;
+  baseIcon._createIconTexture(64);
+  check(
+    createdCount === 1 && iconBin.child === null,
+    'compat.js: guardDashItemDestroy blocks _createIconTexture during destroy'
+  );
+  check(
+    Compat.getStIcon(appwell) === null,
+    'compat.js: getStIcon returns null once item is destroying'
+  );
+}
+
 // ---------------------------------------------------------------------
 // Summary
 // ---------------------------------------------------------------------
